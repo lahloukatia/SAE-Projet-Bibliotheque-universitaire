@@ -9,4 +9,4 @@ JAR=/usr/share/java/postgresql.jar
 [ -n "${JAR:-}" ] || { echo "Driver JDBC introuvable : sudo apt install libpostgresql-jdbc-java"; exit 1; }
 mkdir -p java/out
 javac -d java/out java/Serveur.java
-exec java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -cp "java/out:$JAR" Serveur
+exec java -Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -cp "java/out:$JAR" Serveur
