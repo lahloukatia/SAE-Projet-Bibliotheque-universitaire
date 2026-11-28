@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Erreurs réseau courantes (grille critériée) : port déjà utilisé, paramètres invalides,
+# Erreurs réseau courantes : port déjà utilisé, paramètres invalides,
 # port fermé, DNS non résolu, serveur qui ne répond plus. Le serveur doit tourner sur 5000.
 # Usage : ./tests/tests_reseau_erreurs.sh
 cd "$(dirname "$0")/.."
