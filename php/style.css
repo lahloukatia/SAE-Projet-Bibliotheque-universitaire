@@ -162,3 +162,14 @@ img.couverture{max-height:60px;max-width:45px}
   color:#142540;
 }
 .reservation-action button:hover{background:#eaf0f6}
+
+img.couverture { width: 45px; height: 65px; object-fit: cover; border-radius: 4px; display: block; }
+fieldset { padding: 1.5rem 1.75rem; }
+fieldset > label, .ligne-champs { margin-top: 1.35rem; }
+fieldset > label:first-of-type { margin-top: 0; }
+.ligne-champs { display: flex; gap: 1.25rem; align-items: flex-end; max-width: 34rem; }
+.ligne-champs > div { flex: 1; }
+.ligne-champs label { margin-top: 0; }
+.ligne-champs select, .ligne-champs input { width: 100%; box-sizing: border-box; }
+form[enctype="multipart/form-data"] > button[type="submit"] { padding: .65rem 1.75rem; font-size: 1rem; font-weight: 600; background: #142540; color: #fff; border: 1px solid #142540; border-radius: .35rem; }
+form[enctype="multipart/form-data"] > button[type="submit"]:hover { background: #294366; }

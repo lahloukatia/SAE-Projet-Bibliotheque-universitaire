@@ -6,7 +6,12 @@ $u = exiger_connexion('bibliothecaire', '../');
 $pdo = bd();
 
 $erreurs = [];
-$f = ['isbn' => '', 'titre' => '', 'langue' => 'Français', 'annee' => '', 'pages' => '', 'editeur' => 0, 'categorie' => 0, 'auteur' => 0];
+$f = [
+    'isbn' => '', 'titre' => '', 'langue' => 'Français', 'annee' => '', 'pages' => '',
+    'editeur' => 0, 'nouvel_editeur' => '',
+    'categorie' => 0,
+    'auteur' => 0, 'nouvel_auteur' => ''
+];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verifier_csrf();
@@ -15,11 +20,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $f['langue'] = trim((string) ($_POST['langue'] ?? ''));
     $f['annee'] = trim((string) ($_POST['annee'] ?? ''));
     $f['pages'] = trim((string) ($_POST['pages'] ?? ''));
+    $f['nouvel_editeur'] = trim((string) ($_POST['nouvel_editeur'] ?? ''));
+    $f['nouvel_auteur'] = trim((string) ($_POST['nouvel_auteur'] ?? ''));
+
     foreach (['editeur', 'categorie', 'auteur'] as $champ) {
         $v = filter_var($_POST[$champ] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $f[$champ] = $v === false ? 0 : $v;
     }
-    // mêmes règles que les contraintes CHECK du schéma
+
     if (!preg_match('/^97[89][0-9]{10}$/', $f['isbn'])) {
         $erreurs[] = 'ISBN : 13 chiffres commençant par 978 ou 979.';
     }
@@ -37,9 +45,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($pages === false) {
         $erreurs[] = 'Nombre de pages : entre 1 et 10 000.';
     }
-    if ($f['editeur'] === 0 || $f['categorie'] === 0 || $f['auteur'] === 0) {
-        $erreurs[] = 'Choisissez un éditeur, une catégorie et un auteur.';
+
+    if ($f['nouvel_editeur'] !== '') {
+        if (mb_strlen($f['nouvel_editeur']) < 2 || mb_strlen($f['nouvel_editeur']) > 100) {
+            $erreurs[] = 'Nouvel éditeur : entre 2 et 100 caractères.';
+        }
+    } elseif ($f['editeur'] === 0) {
+        $erreurs[] = 'Choisissez un éditeur ou saisissez-en un nouveau.';
     }
+
+    if ($f['categorie'] === 0) {
+        $erreurs[] = 'Choisissez une catégorie.';
+    }
+
+    $auteurNom = null;
+    $auteurPrenom = null;
+    if ($f['nouvel_auteur'] !== '') {
+        if (mb_strlen($f['nouvel_auteur']) < 2 || mb_strlen($f['nouvel_auteur']) > 100) {
+            $erreurs[] = 'Nouvel auteur : entre 2 et 100 caractères.';
+        } else {
+            // Découpe proprement "Prénom Nom" si un espace est présent (sinon Nom seul)
+            $pos = mb_strrpos($f['nouvel_auteur'], ' ');
+            if ($pos !== false) {
+                $auteurPrenom = trim(mb_substr($f['nouvel_auteur'], 0, $pos));
+                $auteurNom = trim(mb_substr($f['nouvel_auteur'], $pos + 1));
+            } else {
+                $auteurNom = $f['nouvel_auteur'];
+            }
+            if (mb_strlen($auteurNom) < 2 || ($auteurPrenom !== null && mb_strlen($auteurPrenom) < 2)) {
+                $erreurs[] = 'Nouvel auteur : nom et prénom doivent faire au moins 2 caractères.';
+            }
+        }
+    } elseif ($f['auteur'] === 0) {
+        $erreurs[] = 'Choisissez un auteur ou saisissez-en un nouveau.';
+    }
+
     $couvertureHex = null;
     if (isset($_FILES['couverture']) && $_FILES['couverture']['error'] !== UPLOAD_ERR_NO_FILE) {
         $fic = $_FILES['couverture'];
@@ -54,10 +94,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     }
+
     if (!$erreurs) {
         try {
             $pdo->beginTransaction();
-            // l'identifiant est généré par la base (colonne IDENTITY), comme dans le serveur Java
+
+            $idEditeur = $f['editeur'];
+            if ($f['nouvel_editeur'] !== '') {
+                $st = $pdo->prepare('INSERT INTO editeur (nom_editeur) VALUES (:nom) RETURNING id_editeur');
+                $st->execute([':nom' => $f['nouvel_editeur']]);
+                $idEditeur = (int) $st->fetchColumn();
+            }
+
+            $idAuteur = $f['auteur'];
+            if ($auteurNom !== null) {
+                $st = $pdo->prepare('INSERT INTO auteur (nom_auteur, prenom_auteur) VALUES (:nom, :prenom) RETURNING id_auteur');
+                $st->execute([':nom' => $auteurNom, ':prenom' => $auteurPrenom]);
+                $idAuteur = (int) $st->fetchColumn();
+            }
+
             $st = $pdo->prepare(
                 "INSERT INTO livre (isbn, titre_livre, langue_livre, annee_publication, nombre_pages, couverture_livre, id_editeur, id_categorie)
                  VALUES (:isbn, :titre, :langue, :annee, :pages, decode(:couv, 'hex'), :ed, :cat)
@@ -69,12 +124,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $st->bindValue(':annee', $annee, PDO::PARAM_INT);
             $st->bindValue(':pages', $pages, PDO::PARAM_INT);
             $st->bindValue(':couv', $couvertureHex, $couvertureHex === null ? PDO::PARAM_NULL : PDO::PARAM_STR);
-            $st->bindValue(':ed', $f['editeur'], PDO::PARAM_INT);
+            $st->bindValue(':ed', $idEditeur, PDO::PARAM_INT);
             $st->bindValue(':cat', $f['categorie'], PDO::PARAM_INT);
             $st->execute();
             $id = (int) $st->fetchColumn();
+
             $st = $pdo->prepare('INSERT INTO ecrire (id_livre, id_auteur) VALUES (:l, :a)');
-            $st->execute([':l' => $id, ':a' => $f['auteur']]);
+            $st->execute([':l' => $id, ':a' => $idAuteur]);
+
             $pdo->commit();
             message('ok', 'Livre ajouté (n° ' . $id . ').');
             rediriger('../catalogue.php');
@@ -82,7 +139,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
             }
-            // 23505 = violation d'unicité (ISBN déjà présent) ; 23503 = clé étrangère inexistante
             if ($e->getCode() === '23505') {
                 $erreurs[] = 'Cet ISBN existe déjà dans le catalogue.';
             } elseif ($e->getCode() === '23503') {
@@ -108,24 +164,53 @@ require __DIR__ . '/../inc/entete.php';
 <form method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
   <fieldset>
-    <label for="isbn">ISBN (13 chiffres)</label><input id="isbn" name="isbn" value="<?= e($f['isbn']) ?>" maxlength="13" required>
-    <label for="titre">Titre</label><input id="titre" name="titre" value="<?= e($f['titre']) ?>" maxlength="200" required size="50">
-    <label for="langue">Langue</label><input id="langue" name="langue" value="<?= e($f['langue']) ?>" maxlength="30" required>
-    <label for="annee">Année de publication</label><input id="annee" name="annee" type="number" value="<?= e($f['annee']) ?>" min="1450" max="<?= (int) date('Y') ?>" required>
-    <label for="pages">Nombre de pages</label><input id="pages" name="pages" type="number" value="<?= e($f['pages']) ?>" min="1" max="10000" required>
-    <label for="editeur">Éditeur</label>
-    <select id="editeur" name="editeur" required><option value="">—</option>
-      <?php foreach ($editeurs as $o): ?><option value="<?= (int) $o['id_editeur'] ?>" <?= $f['editeur'] === (int) $o['id_editeur'] ? 'selected' : '' ?>><?= e($o['nom_editeur']) ?></option><?php endforeach; ?>
-    </select>
+    <label for="isbn">ISBN (13 chiffres, préfixe 978 ou 979)</label>
+    <input id="isbn" name="isbn" value="<?= e($f['isbn']) ?>" maxlength="13" placeholder="9780000000099" required>
+
+    <label for="titre">Titre</label>
+    <input id="titre" name="titre" value="<?= e($f['titre']) ?>" maxlength="200" required size="50">
+
+    <label for="langue">Langue</label>
+    <input id="langue" name="langue" value="<?= e($f['langue']) ?>" maxlength="30" required>
+
+    <label for="annee">Année de publication</label>
+    <input id="annee" name="annee" type="number" value="<?= e($f['annee']) ?>" min="1450" max="<?= (int) date('Y') ?>" required>
+
+    <label for="pages">Nombre de pages</label>
+    <input id="pages" name="pages" type="number" value="<?= e($f['pages']) ?>" min="1" max="10000" required>
+
+    <div class="ligne-champs">
+      <div>
+        <label for="editeur">Éditeur existant</label>
+        <select id="editeur" name="editeur"><option value="">— Choisir —</option>
+          <?php foreach ($editeurs as $o): ?><option value="<?= (int) $o['id_editeur'] ?>" <?= $f['editeur'] === (int) $o['id_editeur'] ? 'selected' : '' ?>><?= e($o['nom_editeur']) ?></option><?php endforeach; ?>
+        </select>
+      </div>
+      <div>
+        <label for="nouvel_editeur">Ou nouvel éditeur</label>
+        <input id="nouvel_editeur" name="nouvel_editeur" value="<?= e($f['nouvel_editeur']) ?>" maxlength="100" placeholder="Ex. Eyrolles">
+      </div>
+    </div>
+
     <label for="categorie">Catégorie</label>
     <select id="categorie" name="categorie" required><option value="">—</option>
       <?php foreach ($categories as $o): ?><option value="<?= (int) $o['id_categorie'] ?>" <?= $f['categorie'] === (int) $o['id_categorie'] ? 'selected' : '' ?>><?= e($o['libelle_categorie']) ?></option><?php endforeach; ?>
     </select>
-    <label for="auteur">Auteur</label>
-    <select id="auteur" name="auteur" required><option value="">—</option>
-      <?php foreach ($auteurs as $o): ?><option value="<?= (int) $o['id_auteur'] ?>" <?= $f['auteur'] === (int) $o['id_auteur'] ? 'selected' : '' ?>><?= e($o['nom']) ?></option><?php endforeach; ?>
-    </select>
-    <label for="couverture">Couverture (PNG ou JPEG, 5 Mo max, facultative)</label>
+
+    <div class="ligne-champs">
+      <div>
+        <label for="auteur">Auteur existant</label>
+        <select id="auteur" name="auteur"><option value="">— Choisir —</option>
+          <?php foreach ($auteurs as $o): ?><option value="<?= (int) $o['id_auteur'] ?>" <?= $f['auteur'] === (int) $o['id_auteur'] ? 'selected' : '' ?>><?= e($o['nom']) ?></option><?php endforeach; ?>
+        </select>
+      </div>
+      <div>
+        <label for="nouvel_auteur">Ou nouvel auteur</label>
+        <input id="nouvel_auteur" name="nouvel_auteur" value="<?= e($f['nouvel_auteur']) ?>" maxlength="100" placeholder="Ex. Charles Petzold">
+      </div>
+    </div>
+
+    <label for="couverture">Couverture (PNG ou JPEG, facultative)</label>
     <input id="couverture" name="couverture" type="file" accept="image/png,image/jpeg">
   </fieldset>
   <button type="submit">Ajouter</button>
