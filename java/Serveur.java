@@ -10,13 +10,14 @@ import java.util.regex.Pattern;
  * Serveur applicatif (TCP) de la bibliothèque universitaire.
  * Protocole texte : une ligne = COMMANDE|champ|champ ... terminée par '\n'.
  * Configuration par variables d'environnement (voir .env) : DB_HOST, DB_PORT, DB_NAME,
- * DB_USER, DB_PASS (obligatoire, aucune valeur par défaut), PORT_SERVEUR, DELAI_INACTIVITE_S.
+ * DB_USER, DB_PASS (obligatoire, aucune valeur par défaut), DB_SSLMODE, ADRESSE_ECOUTE (0.0.0.0),
+ * PORT_SERVEUR (5000), DELAI_INACTIVITE_S (60). Aucune recompilation n'est nécessaire pour les changer.
  */
 public class Serveur {
     static String env(String k, String d) { String v = System.getenv(k); return (v == null || v.isEmpty()) ? d : v; }
 
-    static final int PORT = Integer.parseInt(env("PORT_SERVEUR", "5000"));
-    static final int DELAI_INACTIVITE_MS = Integer.parseInt(env("DELAI_INACTIVITE_S", "60")) * 1000;
+    static int PORT;                  // lu dans PORT_SERVEUR (5000 par défaut)
+    static int DELAI_INACTIVITE_MS;   // lu dans DELAI_INACTIVITE_S (60 par défaut)
     static final int LONGUEUR_MAX = 256;            // longueur maximale d'une ligne reçue
     static final int ECHECS_HELLO_MAX = 3;          // identifications ratées avant fermeture
     static final BigDecimal TARIF_JOUR = new BigDecimal("0.20"); // amende par jour de retard
@@ -41,18 +42,50 @@ public class Serveur {
         Refus(String code) { super(code); this.code = code; }
     }
 
-    public static void main(String[] args) throws IOException {
+    /** Paramètre entier lu dans l'environnement ; arrêt avec un message clair s'il est invalide. */
+    static int entierEnv(String nom, int defaut, int min, int max) {
+        String v = env(nom, String.valueOf(defaut));
+        try {
+            int n = Integer.parseInt(v.trim());
+            if (n >= min && n <= max) return n;
+        } catch (NumberFormatException ignore) { }
+        System.err.println("Paramètre invalide : " + nom + "=\"" + v + "\" (entier entre " + min + " et " + max + " attendu)");
+        System.exit(1);
+        return defaut;
+    }
+
+    public static void main(String[] args) {
         if (DB_PASS == null || DB_PASS.isEmpty()) {
             System.err.println("DB_PASS manquant : lance le serveur avec ./scripts/run_serveur.sh");
             System.exit(1);
         }
+        PORT = entierEnv("PORT_SERVEUR", 5000, 1, 65535);
+        DELAI_INACTIVITE_MS = entierEnv("DELAI_INACTIVITE_S", 60, 1, 86400) * 1000;
+        String nomAdresse = env("ADRESSE_ECOUTE", "0.0.0.0");
+        InetAddress adresse;
+        try {
+            adresse = InetAddress.getByName(nomAdresse);
+        } catch (UnknownHostException e) {
+            System.err.println("Adresse d'écoute introuvable : ADRESSE_ECOUTE=\"" + nomAdresse + "\" (DNS non résolu)");
+            System.exit(1);
+            return;
+        }
         ExecutorService pool = Executors.newFixedThreadPool(20);
-        try (ServerSocket ecoute = new ServerSocket(PORT)) {
-            System.out.println("Serveur en écoute sur le port " + PORT);
+        try (ServerSocket ecoute = new ServerSocket(PORT, 50, adresse)) {
+            System.out.println("Serveur TCP en écoute sur " + nomAdresse + ":" + PORT
+                    + " (inactivité max " + DELAI_INACTIVITE_MS / 1000 + " s)");
             while (true) {
                 Socket s = ecoute.accept();
                 pool.submit(() -> new Session(s).run());
             }
+        } catch (BindException e) {
+            System.err.println("Impossible d'ouvrir le port " + PORT + " sur " + nomAdresse + " : " + e.getMessage()
+                    + ". Le port est déjà utilisé (un autre serveur est-il lancé ?) ou l'adresse n'appartient pas"
+                    + " à cette machine. Choisissez un autre port avec PORT_SERVEUR.");
+            System.exit(1);
+        } catch (IOException e) {
+            System.err.println("Erreur réseau du serveur : " + e.getMessage());
+            System.exit(1);
         }
     }
 
@@ -98,6 +131,12 @@ public class Serveur {
             }
         }
 
+        /** Message hors protocole : tracé puis rejeté, la session continue. */
+        void rejeter() {
+            System.out.println("[" + client + "] rejet : message non conforme au protocole");
+            envoyer("ERR|E03");
+        }
+
         void envoyer(String msg) {
             if (out != null) { out.print(msg + "\n"); out.flush(); }
             System.out.println("[" + client + "] > " + msg);
@@ -119,45 +158,51 @@ public class Serveur {
         void boucle() throws IOException {
             String ligne;
             while ((ligne = lireLigne()) != null) {
+                if (ligne.equals(TROP_LONG)) {
+                    System.out.println("[" + client + "] < (ligne de plus de " + LONGUEUR_MAX + " caractères, ignorée)");
+                    rejeter();
+                    continue;
+                }
                 System.out.println("[" + client + "] < "
                         + (ligne.length() > 60 ? ligne.substring(0, 60) + "..." : ligne));
-                if (ligne.equals(TROP_LONG)) { envoyer("ERR|E03"); continue; }
                 String[] p = ligne.split("\\|", -1);
                 String cmd = p[0];
                 try {
                     switch (cmd) {
                         case "QUIT":
-                            if (p.length != 1) { envoyer("ERR|E03"); break; }
+                            if (p.length != 1) { rejeter(); break; }
                             envoyer("BYE");
                             return;
                         case "HELLO":
-                            if (p.length != 2 || !P_ID.matcher(p[1]).matches()) { envoyer("ERR|E03"); break; }
+                            if (p.length != 2 || !P_ID.matcher(p[1]).matches()) { rejeter(); break; }
                             if (!hello(Integer.parseInt(p[1]))) return;
                             break;
                         case "ADH":
                             if (idBiblio == null) { envoyer("ADH_KO|E02"); break; }
-                            if (p.length != 2 || !P_ID.matcher(p[1]).matches()) { envoyer("ERR|E03"); break; }
+                            if (p.length != 2 || !P_ID.matcher(p[1]).matches()) { rejeter(); break; }
                             adh(Integer.parseInt(p[1]));
                             break;
                         case "PRET":
                             if (idBiblio == null) { envoyer("PRET_KO|E02"); break; }
                             if (p.length != 3 || !P_ID.matcher(p[1]).matches() || !P_CODE.matcher(p[2]).matches()) {
-                                envoyer("ERR|E03"); break; }
+                                rejeter(); break; }
                             pret(Integer.parseInt(p[1]), p[2]);
                             break;
                         case "RETOUR":
                             if (idBiblio == null) { envoyer("RETOUR_KO|E02"); break; }
-                            if (p.length != 2 || !P_CODE.matcher(p[1]).matches()) { envoyer("ERR|E03"); break; }
+                            if (p.length != 2 || !P_CODE.matcher(p[1]).matches()) { rejeter(); break; }
                             retour(p[1]);
                             break;
                         default:
-                            envoyer("ERR|E03");
+                            rejeter();
                     }
                 } catch (SQLException e) {
                     System.err.println("[" + client + "] erreur SQL : " + e.getMessage());
                     envoyer("ERR|E99");
                 }
             }
+            // lireLigne() a renvoyé null : le client est parti sans envoyer QUIT
+            System.out.println("[" + client + "] déconnexion du client sans QUIT (coupure ou programme arrêté)");
         }
 
         /** Identification du poste (pas une authentification). Renvoie false si la connexion doit être fermée. */
